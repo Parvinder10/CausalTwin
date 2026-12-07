@@ -84,6 +84,15 @@ class CdpClient:
         out_path.write_bytes(data)
 
 
+async def _wait_for_text(cdp: CdpClient, needle: str, timeout: float = 12.0) -> None:
+    deadline = time.time() + timeout
+    expr = f"document.body.innerText.includes({json.dumps(needle)})"
+    while time.time() < deadline:
+        if await cdp.eval_js(expr):
+            return
+        await asyncio.sleep(0.25)
+
+
 async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Path, str, str]]:
     frames_dir.mkdir(parents=True, exist_ok=True)
     browser_exe = _find_browser()
@@ -139,11 +148,16 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
                 },
             )
             await cdp.call("Page.navigate", {"url": base_url})
-            await asyncio.sleep(3.0)
+            await _wait_for_text(cdp, "Dynamic Causal Graph")
+            # Ensure clean nominal start
+            await cdp.eval_js(
+                "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Reset Twin'))?.click()"
+            )
+            await asyncio.sleep(1.5)
 
             # 1. Nominal Baseline
             await cdp.eval_js("window.scrollTo(0, 0)")
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(0.5)
             p1 = frames_dir / "01_baseline.png"
             await cdp.screenshot(p1)
             scenes.append(
@@ -156,7 +170,7 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
 
             # 2. Dynamic Causal Graph & Correlation vs Causation
             await cdp.eval_js("window.scrollTo(0, 390)")
-            await asyncio.sleep(0.8)
+            await asyncio.sleep(0.6)
             p2 = frames_dir / "02_causal_graph.png"
             await cdp.screenshot(p2)
             scenes.append(
@@ -172,7 +186,8 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             await cdp.eval_js(
                 "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Inject Thermal Cascade'))?.click()"
             )
-            await asyncio.sleep(2.4)
+            await _wait_for_text(cdp, "CRITICAL", timeout=15.0)
+            await asyncio.sleep(0.6)
             p3 = frames_dir / "03_fault_injected.png"
             await cdp.screenshot(p3)
             scenes.append(
@@ -190,8 +205,9 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             await cdp.eval_js(
                 "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Confidence, Identifiability'))?.click()"
             )
-            await asyncio.sleep(1.6)
-            await cdp.eval_js("window.scrollTo(0, 260)")
+            await _wait_for_text(cdp, "Safe Envelope", timeout=12.0)
+            await _wait_for_text(cdp, "Placebo Treatment Permutation", timeout=12.0)
+            await cdp.eval_js("window.scrollTo(0, 290)")
             await asyncio.sleep(0.6)
             p4 = frames_dir / "04_pareto_refutation.png"
             await cdp.screenshot(p4)
@@ -207,8 +223,8 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             await cdp.eval_js(
                 "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Load into What-If'))?.click()"
             )
-            await asyncio.sleep(1.8)
-            await cdp.eval_js("window.scrollTo(0, 1140)")
+            await _wait_for_text(cdp, "Counterfactual Timeline Diff", timeout=12.0)
+            await cdp.eval_js("window.scrollTo(0, 1280)")
             await asyncio.sleep(0.7)
             p5 = frames_dir / "05_counterfactual_timeline.png"
             await cdp.screenshot(p5)
@@ -221,14 +237,15 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             )
 
             # 6. Actuate on Live Twin -> Recovery & Event Log
-            await cdp.eval_js("window.scrollTo(0, 220)")
+            await cdp.eval_js("window.scrollTo(0, 200)")
             await asyncio.sleep(0.4)
             await cdp.eval_js(
                 "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Actuate on Live Twin'))?.click()"
             )
-            await asyncio.sleep(2.4)
+            await _wait_for_text(cdp, "INTERVENTION_APPLIED", timeout=12.0)
+            await asyncio.sleep(0.8)
             await cdp.eval_js("window.scrollTo(0, 0)")
-            await asyncio.sleep(0.6)
+            await asyncio.sleep(0.5)
             p6 = frames_dir / "06_recovered.png"
             await cdp.screenshot(p6)
             scenes.append(
@@ -240,8 +257,8 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             )
 
             # 7. Real-Time Trajectory & Event Log
-            await cdp.eval_js("window.scrollTo(0, 1480)")
-            await asyncio.sleep(0.8)
+            await cdp.eval_js("window.scrollTo(0, 1550)")
+            await asyncio.sleep(0.6)
             p7 = frames_dir / "07_telemetry_log.png"
             await cdp.screenshot(p7)
             scenes.append(
@@ -263,7 +280,8 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
                     }
                 })()"""
             )
-            await asyncio.sleep(2.2)
+            await _wait_for_text(cdp, "Cloud Microservices", timeout=12.0)
+            await asyncio.sleep(0.7)
             p8 = frames_dir / "08_cloud_k8s.png"
             await cdp.screenshot(p8)
             scenes.append(
