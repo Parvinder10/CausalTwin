@@ -3,5 +3,5 @@
 __pycache__
 tests
 frontend/node_modules
-frontend/src
+frontend/dist
 *.log
