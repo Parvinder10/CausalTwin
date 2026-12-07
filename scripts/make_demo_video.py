@@ -149,7 +149,17 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             )
             await cdp.call("Page.navigate", {"url": base_url})
             await _wait_for_text(cdp, "Dynamic Causal Graph")
-            # Ensure clean nominal start
+            # Force Manufacturing CNC scenario and nominal baseline before recording
+            await cdp.eval_js(
+                """(() => {
+                    const sel = document.querySelector('select');
+                    if (sel && sel.value !== 'manufacturing_cnc') {
+                        sel.value = 'manufacturing_cnc';
+                        sel.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                })()"""
+            )
+            await _wait_for_text(cdp, "Inject Thermal Cascade", timeout=12.0)
             await cdp.eval_js(
                 "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Reset Twin'))?.click()"
             )
@@ -224,7 +234,14 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
                 "Array.from(document.querySelectorAll('button')).find(b => b.textContent.includes('Load into What-If'))?.click()"
             )
             await _wait_for_text(cdp, "Counterfactual Timeline Diff", timeout=12.0)
-            await cdp.eval_js("window.scrollTo(0, 1280)")
+            await cdp.eval_js(
+                """(() => {
+                    const el = Array.from(document.querySelectorAll('div')).find(
+                        d => d.textContent && d.textContent.includes('Counterfactual Timeline Diff') && d.querySelector('svg')
+                    );
+                    if (el) el.scrollIntoView({ behavior: 'instant', block: 'center' });
+                })()"""
+            )
             await asyncio.sleep(0.7)
             p5 = frames_dir / "05_counterfactual_timeline.png"
             await cdp.screenshot(p5)
