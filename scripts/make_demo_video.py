@@ -236,7 +236,7 @@ async def capture_live_scenes(base_url: str, frames_dir: Path) -> list[tuple[Pat
             await _wait_for_text(cdp, "Counterfactual Timeline Diff", timeout=12.0)
             await cdp.eval_js(
                 """(() => {
-                    const el = Array.from(document.querySelectorAll('div')).find(
+                    const el = Array.from(document.querySelectorAll('div')).reverse().find(
                         d => d.textContent && d.textContent.includes('Counterfactual Timeline Diff') && d.querySelector('svg')
                     );
                     if (el) el.scrollIntoView({ behavior: 'instant', block: 'center' });
