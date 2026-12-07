@@ -1,0 +1,22 @@
+[project]
+name = "causaltwin"
+version = "1.0.0"
+description = "CausalTwin: Real-Time Causal Digital Twin AI System for Root-Cause Discovery, Counterfactual Simulation, and Minimum-Intervention Optimization"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.5.0",
+    "numpy>=2.0.0",
+    "pandas>=2.2.0",
+    "scipy>=1.14.0",
+    "scikit-learn>=1.5.0",
+    "networkx>=3.3",
+    "python-multipart>=0.0.12",
+    "websockets>=13.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
