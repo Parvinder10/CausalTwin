@@ -339,5 +339,8 @@ if settings.frontend_dist_dir.exists():
             raise HTTPException(status_code=404, detail="Not found")
         index_file = settings.frontend_dist_dir / "index.html"
         if index_file.exists():
-            return FileResponse(str(index_file))
+            return FileResponse(
+                str(index_file),
+                headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            )
         raise HTTPException(status_code=404, detail="Frontend not built")
