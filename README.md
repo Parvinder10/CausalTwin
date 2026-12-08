@@ -1,71 +1,63 @@
-# CausalTwin — Real-Time Causal Digital Twin AI
+# CausalTwin
 
-**CausalTwin** is a real-time Causal Digital Twin AI system that continuously constructs and updates a Structural Causal Model (SCM) of a dynamic system from streaming telemetry and discrete events, separates **observational correlation** from **intervention-based causality**, simulates **what-if `do(X = x)` counterfactuals**, and recommends the **smallest actionable intervention** capable of preventing or mitigating failure.
+**Live demo:** [https://causaltwin-nine.vercel.app](https://causaltwin-nine.vercel.app)
 
----
+CausalTwin is a digital twin built to answer a practical question during system incidents: *what actually caused this failure, and what is the smallest change that will fix it?*
 
-## Core Capabilities
+Most monitoring dashboards flag correlations: metrics that spike alongside an outage because they are downstream symptoms, not root causes. Acting on a symptom wastes effort while the underlying issue keeps compounding. CausalTwin learns a directed causal graph directly from streaming telemetry, estimates interventional effects using Pearl's `do()` operator, lets you preview counterfactual outcomes before acting, and recommends the smallest effective fix.
 
-1. **Dynamic Causal Graph Discovery (`backend/causal/discovery.py`)**
-   - Constraint-based **Conservative PC-Stable** skeleton discovery + Fisher-Z partial correlation independence testing + **logit-space target transform** for bounded failure probabilities.
-   - **Temporal lag asymmetry** + **Meek R1 d-separation orientation** + strict DAG enforcement.
-   - **Bootstrap edge stability** and rolling-window incremental re-discovery (`new`, `strengthened`, `weakened`, `stable` edge tracking).
+## What you can try on the live site
 
-2. **Structural Causal Model & What-If Counterfactual Simulator (`backend/causal/scm.py`)**
-   - Learns degree-2 polynomial Ridge structural equations $X_i = f_i(\text{Pa}(X_i), \epsilon_i)$ per node (and logit-space failure risk model).
-   - Implements Pearl's **`do()` graph mutilation** and **Abduction → Action → Prediction** counterfactual inference with 90% Monte Carlo confidence intervals.
+- **Switch between three system twins**:
+  - *Precision CNC & Thermal Assembly* (spindle thermal drift, vibration, tool wear, coolant flow)
+  - *Cloud Microservices & DB Mesh* (RPS, pod CPU, DB connection pool exhaustion, GC pause, p99 latency)
+  - *HV Substation & BESS Microgrid* (grid frequency, inverter IGBT temperature, HVAC failure, state of charge)
+- **Inject faults and watch propagation**: Trigger realistic failures and see how alerts ripple through the causal graph in real time.
+- **Separate symptoms from root causes**: Compare standard correlation and Random Forest importance against true interventional `do`-ATE to see which metric is just a bystander and which lever actually lowers risk.
+- **Test what-if interventions first**: Adjust any controllable lever to simulate a counterfactual trajectory before clicking to apply it live, or inspect the cost-vs-risk Pareto chart.
+- **Upload your own CSV**: Drop in a numeric telemetry CSV (`/api/twin/upload-csv`) and run the same causal discovery and counterfactual simulator on your own dataset.
 
-3. **Correlation vs. Intervention Causality (`backend/causal/correlation.py`)**
-   - Contrasts conventional ML feature importance (Random Forest) and Pearson $r$ against true interventional **`do`-ATE (1σ)** to expose **correlated downstream symptoms** and **confounded traps** vs. **true root levers**.
+## How it works
 
-4. **Minimum-Intervention Recommendation & Confidence Layer (`backend/causal/optimizer.py`)**
-   - Uses bounded scalar and L-BFGS-B optimization to find the **minimal-magnitude intervention** over actionable levers that drops failure risk below target threshold (15%), explicitly contrasting against changing a correlated non-causal symptom.
-   - Computes identifiability notes, bootstrap stability, structural $R^2$ along active paths, and **placebo refutation checks**.
+- `backend/causal/discovery.py`: Constraint-based Conservative PC-Stable skeleton discovery using Fisher-Z partial correlations, temporal lag ordering, Meek R1 orientation, bootstrap edge stability, and rolling edge tracking.
+- `backend/causal/scm.py`: Fits degree-2 polynomial Ridge structural equations per node (with logit-space failure risk) and runs `do()` graph mutilation alongside Abduction-Action-Prediction counterfactual rollouts.
+- `backend/causal/correlation.py`: Computes Pearson correlation and ML feature importance side-by-side with `do`-ATE so confounded or downstream metrics are flagged clearly.
+- `backend/causal/optimizer.py`: Searches over actionable levers via bounded optimization to find the smallest intervention that brings failure risk under the 15% target, with stability and placebo refutation checks.
+- `backend/twin/`: Domain simulators (`scenarios.py`), CSV ingestion (`ingestion.py`), and telemetry streaming (`stream.py`).
+- `frontend/src/`: React and TypeScript interface with the interactive causal graph, live telemetry strip, counterfactual timeline, Pareto frontier chart, and CSV upload modal.
 
-5. **Real-Time Streaming & Multi-Domain Digital Twins (`backend/twin/`)**
-   - Live 1Hz WebSocket telemetry hub (`/ws/telemetry`) with 3 interactive twins:
-     - **Smart Manufacturing**: Precision CNC & Thermal Assembly Twin
-     - **Cloud Infrastructure**: Cloud Microservices & DB Mesh Twin
-     - **Energy Systems**: HV Substation & BESS Microgrid Twin
-   - Supports **fault injection**, **live intervention actuation**, and **heterogeneous CSV dataset ingestion** (`/api/twin/upload-csv`).
+## Running locally
 
----
-
-## Quick Start
-
-### 1. Run Backend & Built UI (Single Server)
+### Backend + built frontend
 
 ```powershell
-# Install Python dependencies (if not already installed)
 pip install -r requirements.txt
-
-# Build production frontend (already built in frontend/dist)
 cd frontend
 npm.cmd install
 npm.cmd run build
 cd ..
-
-# Start CausalTwin server
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open **http://127.0.0.1:8000** in your browser.
+Then open `http://127.0.0.1:8000`.
 
-### 2. Development Mode (Hot Reload)
+### Development mode (hot reload)
 
-Terminal 1 (Backend):
+Run the backend server and Vite dev server in separate terminals:
+
 ```powershell
 python -m uvicorn backend.main:app --reload --port 8000
 ```
 
-Terminal 2 (Frontend Vite dev server with `/api` and `/ws` proxy):
 ```powershell
 cd frontend
 npm.cmd run dev
 ```
 
-### 3. Run Automated Verification Tests
+### Tests
 
 ```powershell
 python -m pytest -v
 ```
+
+Built by **Parvinder Kaur** for SNH'26 (Track 01: AI, Project ID `SNH-AI-01`).
