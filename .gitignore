@@ -9,5 +9,8 @@ frontend/tsconfig.tsbuildinfo
 .vercel/
 .env
 *.log
+*.pptx
+*.mp4
+docs/*.pptx
+docs/*.mp4
 
-.vercel
