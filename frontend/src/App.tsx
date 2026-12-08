@@ -60,11 +60,18 @@ export function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
   const demoCancelRef = useRef(false)
   const wsRef = useRef<WebSocket | null>(null)
+  const selectedScenarioRef = useRef<string>('manufacturing_cnc')
+  const epochRef = useRef<number>(0)
+  const busyRef = useRef<boolean>(false)
 
-  const refreshState = useCallback(async () => {
+  const refreshState = useCallback(async (explicitScenarioId?: string) => {
     try {
-      const [sc, st] = await Promise.all([api.getScenarios(), api.getState()])
+      const [sc, st] = await Promise.all([
+        api.getScenarios(),
+        api.getState(explicitScenarioId),
+      ])
       setScenarios(sc)
+      selectedScenarioRef.current = st.scenario_id
       setTwin(st)
       setErrorBanner(null)
     } catch (err) {
@@ -86,10 +93,16 @@ export function App() {
     const startPolling = () => {
       if (!active || pollTimer) return
       pollTimer = window.setInterval(async () => {
-        if (!active) return
+        if (!active || busyRef.current) return
+        const reqEpoch = epochRef.current
+        const reqSid = selectedScenarioRef.current
         try {
-          const next = await api.stepTwin()
-          if (active) {
+          const next = await api.stepTwin(reqSid)
+          if (
+            active &&
+            reqEpoch === epochRef.current &&
+            next.scenario_id === selectedScenarioRef.current
+          ) {
             setTwin(next)
             setWsConnected(true)
           }
@@ -112,10 +125,12 @@ export function App() {
         }
       }
       ws.onmessage = (evt) => {
-        if (!active) return
+        if (!active || busyRef.current) return
         try {
           const payload = JSON.parse(evt.data) as TwinStatePayload
-          setTwin(payload)
+          if (payload.scenario_id === selectedScenarioRef.current) {
+            setTwin(payload)
+          }
         } catch {
           // ignore malformed frame
         }
@@ -145,15 +160,25 @@ export function App() {
     }
   }, [])
 
-  const handleAction = async (fn: () => Promise<TwinStatePayload>) => {
+  const handleAction = async (
+    fn: () => Promise<TwinStatePayload>,
+    targetScenarioId?: string
+  ) => {
+    epochRef.current += 1
+    if (targetScenarioId) {
+      selectedScenarioRef.current = targetScenarioId
+    }
+    busyRef.current = true
     setBusyAction(true)
     setErrorBanner(null)
     try {
       const next = await fn()
+      selectedScenarioRef.current = next.scenario_id
       setTwin(next)
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Operation failed')
     } finally {
+      busyRef.current = false
       setBusyAction(false)
     }
   }
@@ -161,9 +186,10 @@ export function App() {
   const handleRunWhatIf = async (interventions: Record<string, number>) => {
     setBusyAction(true)
     try {
+      const sid = selectedScenarioRef.current
       const [res, tl] = await Promise.all([
-        api.runWhatIf(interventions),
-        api.getCounterfactualTimeline(interventions, 35),
+        api.runWhatIf(interventions, sid),
+        api.getCounterfactualTimeline(interventions, 35, sid),
       ])
       setWhatIfResult(res)
       setTimelineResult(tl)
@@ -176,7 +202,7 @@ export function App() {
 
   const handleFetchPareto = async () => {
     try {
-      const res = await api.getPareto()
+      const res = await api.getPareto(selectedScenarioRef.current)
       setPareto(res)
     } catch {
       // ignore transient fetch failure
@@ -191,10 +217,11 @@ export function App() {
   const runLiveDemo = async () => {
     demoCancelRef.current = false
     const sleep = (ms: number) => new Promise((r) => window.setTimeout(r, ms))
+    const sid = selectedScenarioRef.current
     try {
       setDemoStep({ step: 1, label: 'Step 1/4: Injecting live fault cascade to stress the Digital Twin...' })
-      const faultId = (SCENARIO_FAULTS[twin?.scenario_id ?? 'manufacturing_cnc'] ?? [])[0]?.id ?? 'thermal_cascade'
-      const faulted = await api.injectFault(faultId, 1.25)
+      const faultId = (SCENARIO_FAULTS[sid] ?? [])[0]?.id ?? 'thermal_cascade'
+      const faulted = await api.injectFault(faultId, 1.25, sid)
       setTwin(faulted)
       await handleFetchPareto()
       if (demoCancelRef.current) return
@@ -235,7 +262,7 @@ export function App() {
           step: 4,
           label: 'Step 4/4: Actuating root-cause intervention on live Digital Twin & recovering safely!',
         })
-        const recovered = await api.applyIntervention(recIv)
+        const recovered = await api.applyIntervention(recIv, sid)
         setTwin(recovered)
         await sleep(2200)
       }
@@ -316,16 +343,19 @@ export function App() {
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={scenarios.some((s) => s.id === twin.scenario_id) ? twin.scenario_id : ''}
+              disabled={busyAction}
               onChange={(e) => {
-                if (e.target.value) {
+                const nextId = e.target.value
+                if (nextId) {
+                  setSelectedNode(null)
                   setWhatIfResult(null)
                   setTimelineResult(null)
                   setPareto(null)
                   setWhatIfPreset(null)
-                  handleAction(() => api.switchScenario(e.target.value))
+                  handleAction(() => api.switchScenario(nextId), nextId)
                 }
               }}
-              className="bg-[#111927] border border-[#253248] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
+              className="bg-[#111927] border border-[#253248] rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer disabled:opacity-60"
             >
               {scenarios.map((sc) => (
                 <option key={sc.id} value={sc.id}>
@@ -347,7 +377,7 @@ export function App() {
             </button>
 
             <a
-              href="/api/twin/rca-report"
+              href={`/api/twin/rca-report?scenario_id=${encodeURIComponent(twin.scenario_id)}`}
               download
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#111927] hover:bg-slate-800 border border-[#253248] text-slate-200 transition"
             >
@@ -365,7 +395,9 @@ export function App() {
 
             {faults.length > 0 && (
               <button
-                onClick={() => handleAction(() => api.injectFault(faults[0].id, 1.25))}
+                onClick={() =>
+                  handleAction(() => api.injectFault(faults[0].id, 1.25, twin.scenario_id))
+                }
                 disabled={busyAction}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border border-rose-500/40 transition cursor-pointer disabled:opacity-50"
               >
@@ -379,7 +411,7 @@ export function App() {
                 setWhatIfResult(null)
                 setTimelineResult(null)
                 setPareto(null)
-                handleAction(() => api.resetTwin())
+                handleAction(() => api.resetTwin(twin.scenario_id))
               }}
               disabled={busyAction}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition cursor-pointer"
@@ -390,7 +422,9 @@ export function App() {
 
             <button
               onClick={() =>
-                handleAction(() => api.toggleStream(twin.streaming ? 'pause' : 'resume'))
+                handleAction(() =>
+                  api.toggleStream(twin.streaming ? 'pause' : 'resume', twin.scenario_id)
+                )
               }
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#111927] hover:bg-slate-800 border border-[#253248] text-slate-300 cursor-pointer"
             >
@@ -509,7 +543,9 @@ export function App() {
           recommendation={twin.recommendation}
           pareto={pareto}
           onFetchPareto={handleFetchPareto}
-          onApplyRecommendation={(iv) => handleAction(() => api.applyIntervention(iv))}
+          onApplyRecommendation={(iv) =>
+            handleAction(() => api.applyIntervention(iv, twin.scenario_id))
+          }
           onSimulateRecommendation={handleLoadIntoWhatIf}
           isApplying={busyAction}
         />
@@ -524,7 +560,7 @@ export function App() {
               highlightedPaths={highlightedPaths}
               selectedNode={selectedNode}
               onSelectNode={setSelectedNode}
-              onRediscover={() => handleAction(() => api.rediscover())}
+              onRediscover={() => handleAction(() => api.rediscover(twin.scenario_id))}
               isRediscovering={busyAction}
             />
           </div>
@@ -548,7 +584,9 @@ export function App() {
               timelineResult={timelineResult}
               presetInterventions={whatIfPreset}
               onRunWhatIf={handleRunWhatIf}
-              onApplyLive={(iv) => handleAction(() => api.applyIntervention(iv))}
+              onApplyLive={(iv) =>
+                handleAction(() => api.applyIntervention(iv, twin.scenario_id))
+              }
               isSimulating={busyAction}
             />
           </div>
@@ -573,7 +611,9 @@ export function App() {
                   {faults.map((f) => (
                     <button
                       key={f.id}
-                      onClick={() => handleAction(() => api.injectFault(f.id, 1.25))}
+                      onClick={() =>
+                        handleAction(() => api.injectFault(f.id, 1.25, twin.scenario_id))
+                      }
                       disabled={busyAction}
                       className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 transition cursor-pointer"
                     >
@@ -647,7 +687,10 @@ export function App() {
       <CsvUploadModal
         open={csvModalOpen}
         onClose={() => setCsvModalOpen(false)}
-        onUploaded={refreshState}
+        onUploaded={() => {
+          epochRef.current += 1
+          refreshState()
+        }}
         currentScenarioId={twin.scenario_id}
       />
     </div>

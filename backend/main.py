@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
-from typing import Optional
+from typing import Dict, Optional, Set
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,6 +17,7 @@ from backend.models.schemas import (
     CsvUploadResponse,
     FaultInjectionRequest,
     ParetoFrontierResponse,
+    ScenarioOptionalRequest,
     ScenarioSummary,
     ScenarioSwitchRequest,
     TwinStatePayload,
@@ -27,16 +29,66 @@ from backend.twin.scenarios import SCENARIOS, generate_initial_history, list_sce
 from backend.twin.stream import CausalTwinEngine
 
 
-engine = CausalTwinEngine("manufacturing_cnc")
+engines: Dict[str, CausalTwinEngine] = {
+    "manufacturing_cnc": CausalTwinEngine("manufacturing_cnc")
+}
+active_scenario_id: str = "manufacturing_cnc"
+ws_clients: Set[WebSocket] = set()
+_bg_task: Optional[asyncio.Task] = None
+
+
+def get_engine(scenario_id: Optional[str] = None) -> CausalTwinEngine:
+    global active_scenario_id
+    sid = scenario_id or active_scenario_id
+    if sid in engines:
+        return engines[sid]
+    if sid in SCENARIOS:
+        engines[sid] = CausalTwinEngine(sid)
+        return engines[sid]
+    return engines[active_scenario_id]
+
+
+async def broadcast_payload(payload: TwinStatePayload) -> None:
+    if not ws_clients:
+        return
+    data = payload.model_dump_json()
+    dead = []
+    for ws in list(ws_clients):
+        try:
+            await asyncio.wait_for(ws.send_text(data), timeout=1.0)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        ws_clients.discard(ws)
+
+
+async def _shared_stream_loop() -> None:
+    while True:
+        try:
+            await asyncio.sleep(settings.tick_interval_seconds)
+            eng = get_engine()
+            if eng.streaming and not eng.is_custom_dataset:
+                payload = await eng.step_once()
+                await broadcast_payload(payload)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            await asyncio.sleep(1.0)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    engine.start_background_loop()
+    global _bg_task
+    _bg_task = asyncio.create_task(_shared_stream_loop())
     try:
         yield
     finally:
-        await engine.stop_background_loop()
+        if _bg_task is not None and not _bg_task.done():
+            _bg_task.cancel()
+            try:
+                await _bg_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -56,13 +108,14 @@ app.add_middleware(
 
 
 @app.get("/api/health")
-async def health() -> dict:
+async def health(scenario_id: Optional[str] = Query(default=None)) -> dict:
+    eng = get_engine(scenario_id)
     return {
         "status": "ok",
         "app": settings.app_name,
         "version": settings.app_version,
-        "scenario": engine.scenario_id,
-        "tick": engine.tick,
+        "scenario": eng.scenario_id,
+        "tick": eng.tick,
     }
 
 
@@ -72,39 +125,50 @@ async def get_scenarios() -> list[ScenarioSummary]:
 
 
 @app.get("/api/twin/state", response_model=TwinStatePayload)
-async def get_twin_state() -> TwinStatePayload:
-    return await engine.get_payload()
+async def get_twin_state(scenario_id: Optional[str] = Query(default=None)) -> TwinStatePayload:
+    eng = get_engine(scenario_id)
+    return await eng.get_payload()
 
 
 @app.post("/api/twin/step", response_model=TwinStatePayload)
-async def step_twin_once() -> TwinStatePayload:
-    if not engine.streaming or engine.is_custom_dataset:
-        return await engine.get_payload()
-    payload = await engine.step_once()
-    await engine.broadcast(payload)
+async def step_twin_once(
+    req: Optional[ScenarioOptionalRequest] = Body(default=None),
+) -> TwinStatePayload:
+    eng = get_engine(req.scenario_id if req else None)
+    if not eng.streaming or eng.is_custom_dataset:
+        return await eng.get_payload()
+    payload = await eng.step_once()
+    await broadcast_payload(payload)
     return payload
 
 
 @app.post("/api/twin/scenario", response_model=TwinStatePayload)
 async def switch_scenario(req: ScenarioSwitchRequest) -> TwinStatePayload:
+    global active_scenario_id
     if req.scenario_id not in SCENARIOS:
         raise HTTPException(status_code=404, detail=f"Unknown scenario: {req.scenario_id}")
-    payload = await engine.switch_scenario(req.scenario_id)
-    await engine.broadcast(payload)
+    active_scenario_id = req.scenario_id
+    eng = get_engine(req.scenario_id)
+    payload = await eng.get_payload()
+    await broadcast_payload(payload)
     return payload
 
 
 @app.post("/api/twin/fault", response_model=TwinStatePayload)
 async def inject_fault(req: FaultInjectionRequest) -> TwinStatePayload:
-    payload = await engine.inject_fault(req.fault_type, req.magnitude)
-    await engine.broadcast(payload)
+    eng = get_engine(req.scenario_id)
+    payload = await eng.inject_fault(req.fault_type, req.magnitude)
+    await broadcast_payload(payload)
     return payload
 
 
 @app.post("/api/twin/reset", response_model=TwinStatePayload)
-async def reset_twin() -> TwinStatePayload:
-    payload = await engine.clear_fault_and_interventions()
-    await engine.broadcast(payload)
+async def reset_twin(
+    req: Optional[ScenarioOptionalRequest] = Body(default=None),
+) -> TwinStatePayload:
+    eng = get_engine(req.scenario_id if req else None)
+    payload = await eng.clear_fault_and_interventions()
+    await broadcast_payload(payload)
     return payload
 
 
@@ -112,8 +176,9 @@ async def reset_twin() -> TwinStatePayload:
 async def apply_intervention(req: ApplyInterventionRequest) -> TwinStatePayload:
     if not req.interventions:
         raise HTTPException(status_code=400, detail="Provide at least one controllable variable intervention.")
-    payload = await engine.apply_interventions(req.interventions)
-    await engine.broadcast(payload)
+    eng = get_engine(req.scenario_id)
+    payload = await eng.apply_interventions(req.interventions)
+    await broadcast_payload(payload)
     return payload
 
 
@@ -121,7 +186,8 @@ async def apply_intervention(req: ApplyInterventionRequest) -> TwinStatePayload:
 async def what_if_simulate(req: WhatIfRequest) -> WhatIfResponse:
     if not req.interventions:
         raise HTTPException(status_code=400, detail="Interventions map cannot be empty.")
-    return await engine.simulate_what_if(
+    eng = get_engine(req.scenario_id)
+    return await eng.simulate_what_if(
         interventions=req.interventions,
         use_current_state=req.use_current_state,
         reference_state=req.reference_state,
@@ -129,8 +195,11 @@ async def what_if_simulate(req: WhatIfRequest) -> WhatIfResponse:
 
 
 @app.get("/api/twin/pareto", response_model=ParetoFrontierResponse)
-async def get_pareto_frontier() -> ParetoFrontierResponse:
-    return await engine.get_pareto_frontier()
+async def get_pareto_frontier(
+    scenario_id: Optional[str] = Query(default=None),
+) -> ParetoFrontierResponse:
+    eng = get_engine(scenario_id)
+    return await eng.get_pareto_frontier()
 
 
 @app.post("/api/twin/counterfactual-timeline", response_model=CounterfactualTimelineResponse)
@@ -139,39 +208,50 @@ async def counterfactual_timeline(
 ) -> CounterfactualTimelineResponse:
     if not req.interventions:
         raise HTTPException(status_code=400, detail="Interventions map cannot be empty.")
-    return await engine.get_counterfactual_timeline(
+    eng = get_engine(req.scenario_id)
+    return await eng.get_counterfactual_timeline(
         interventions=req.interventions,
         lookback_ticks=req.lookback_ticks,
     )
 
 
 @app.get("/api/twin/rca-report")
-async def download_rca_report() -> PlainTextResponse:
-    report_md = await engine.get_rca_report()
+async def download_rca_report(
+    scenario_id: Optional[str] = Query(default=None),
+) -> PlainTextResponse:
+    eng = get_engine(scenario_id)
+    report_md = await eng.get_rca_report()
     return PlainTextResponse(
         content=report_md,
         media_type="text/markdown",
         headers={
-            "Content-Disposition": f"attachment; filename=causaltwin_rca_{engine.scenario_id}_t{engine.tick}.md"
+            "Content-Disposition": f"attachment; filename=causaltwin_rca_{eng.scenario_id}_t{eng.tick}.md"
         },
     )
 
 
 @app.post("/api/twin/rediscover", response_model=TwinStatePayload)
-async def force_rediscover() -> TwinStatePayload:
-    async with engine.lock:
-        engine._rebuild_causal_model(force_rediscover=True)
-        payload = engine.get_payload_unlocked()
-    await engine.broadcast(payload)
+async def force_rediscover(
+    req: Optional[ScenarioOptionalRequest] = Body(default=None),
+) -> TwinStatePayload:
+    eng = get_engine(req.scenario_id if req else None)
+    async with eng.lock:
+        eng._rebuild_causal_model(force_rediscover=True)
+        payload = eng.get_payload_unlocked()
+    await broadcast_payload(payload)
     return payload
 
 
 @app.post("/api/twin/stream/{action}", response_model=TwinStatePayload)
-async def control_stream(action: str) -> TwinStatePayload:
+async def control_stream(
+    action: str,
+    req: Optional[ScenarioOptionalRequest] = Body(default=None),
+) -> TwinStatePayload:
     if action not in ("pause", "resume"):
         raise HTTPException(status_code=400, detail="Action must be 'pause' or 'resume'.")
-    payload = await engine.set_streaming(enabled=(action == "resume"))
-    await engine.broadcast(payload)
+    eng = get_engine(req.scenario_id if req else None)
+    payload = await eng.set_streaming(enabled=(action == "resume"))
+    await broadcast_payload(payload)
     return payload
 
 
@@ -181,6 +261,7 @@ async def upload_csv(
     target_column: Optional[str] = Form(default=None),
     controllable_columns: Optional[str] = Form(default=None),
 ) -> CsvUploadResponse:
+    global active_scenario_id
     raw = await file.read()
     ctrl_list = (
         [c.strip() for c in controllable_columns.split(",") if c.strip()]
@@ -196,16 +277,18 @@ async def upload_csv(
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"CSV ingestion failed: {exc}") from exc
 
-    async with engine.lock:
-        engine.load_custom_dataset(
-            dataset_name=file.filename or "Uploaded Dataset",
-            df=df,
-            specs=specs,
-            target_node=target,
-        )
-        payload = engine.get_payload_unlocked()
+    custom_eng = CausalTwinEngine("manufacturing_cnc")
+    custom_eng.load_custom_dataset(
+        dataset_name=file.filename or "Uploaded Dataset",
+        df=df,
+        specs=specs,
+        target_node=target,
+    )
+    payload = custom_eng.get_payload_unlocked()
+    engines[payload.scenario_id] = custom_eng
+    active_scenario_id = payload.scenario_id
 
-    await engine.broadcast(payload)
+    await broadcast_payload(payload)
     return CsvUploadResponse(
         scenario_id=payload.scenario_id,
         scenario_name=payload.scenario_name,
@@ -231,17 +314,17 @@ async def download_sample_csv(scenario_id: str = "manufacturing_cnc") -> PlainTe
 @app.websocket("/ws/telemetry")
 async def websocket_telemetry(websocket: WebSocket) -> None:
     await websocket.accept()
-    engine.clients.add(websocket)
+    ws_clients.add(websocket)
     try:
-        initial = await engine.get_payload()
+        eng = get_engine()
+        initial = await eng.get_payload()
         await websocket.send_text(initial.model_dump_json())
         while True:
-            # Keep connection open; ignore client ping/keepalive text
             await websocket.receive_text()
     except WebSocketDisconnect:
-        engine.clients.discard(websocket)
+        ws_clients.discard(websocket)
     except Exception:
-        engine.clients.discard(websocket)
+        ws_clients.discard(websocket)
 
 
 # Serve built React SPA when frontend/dist exists

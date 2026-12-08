@@ -20,45 +20,63 @@ async function jsonRequest<T>(url: string, options?: RequestInit): Promise<T> {
 
 export const api = {
   getScenarios: () => jsonRequest<ScenarioSummary[]>('/api/scenarios'),
-  getState: () => jsonRequest<TwinStatePayload>('/api/twin/state'),
-  stepTwin: () =>
+  getState: (scenario_id?: string) =>
+    jsonRequest<TwinStatePayload>(
+      scenario_id ? `/api/twin/state?scenario_id=${encodeURIComponent(scenario_id)}` : '/api/twin/state'
+    ),
+  stepTwin: (scenario_id?: string) =>
     jsonRequest<TwinStatePayload>('/api/twin/step', {
       method: 'POST',
+      body: JSON.stringify({ scenario_id }),
     }),
   switchScenario: (scenario_id: string) =>
     jsonRequest<TwinStatePayload>('/api/twin/scenario', {
       method: 'POST',
       body: JSON.stringify({ scenario_id }),
     }),
-  injectFault: (fault_type: string, magnitude = 1.2) =>
+  injectFault: (fault_type: string, magnitude = 1.2, scenario_id?: string) =>
     jsonRequest<TwinStatePayload>('/api/twin/fault', {
       method: 'POST',
-      body: JSON.stringify({ fault_type, magnitude }),
+      body: JSON.stringify({ fault_type, magnitude, scenario_id }),
     }),
-  resetTwin: () =>
+  resetTwin: (scenario_id?: string) =>
     jsonRequest<TwinStatePayload>('/api/twin/reset', {
       method: 'POST',
+      body: JSON.stringify({ scenario_id }),
     }),
-  applyIntervention: (interventions: Record<string, number>) =>
+  applyIntervention: (interventions: Record<string, number>, scenario_id?: string) =>
     jsonRequest<TwinStatePayload>('/api/twin/intervene', {
       method: 'POST',
-      body: JSON.stringify({ interventions }),
+      body: JSON.stringify({ interventions, scenario_id }),
     }),
-  runWhatIf: (interventions: Record<string, number>) =>
+  runWhatIf: (interventions: Record<string, number>, scenario_id?: string) =>
     jsonRequest<WhatIfResponse>('/api/twin/what-if', {
       method: 'POST',
-      body: JSON.stringify({ interventions, use_current_state: true }),
+      body: JSON.stringify({ interventions, use_current_state: true, scenario_id }),
     }),
-  getPareto: () => jsonRequest<ParetoFrontierResponse>('/api/twin/pareto'),
-  getCounterfactualTimeline: (interventions: Record<string, number>, lookback_ticks = 35) =>
+  getPareto: (scenario_id?: string) =>
+    jsonRequest<ParetoFrontierResponse>(
+      scenario_id ? `/api/twin/pareto?scenario_id=${encodeURIComponent(scenario_id)}` : '/api/twin/pareto'
+    ),
+  getCounterfactualTimeline: (
+    interventions: Record<string, number>,
+    lookback_ticks = 35,
+    scenario_id?: string
+  ) =>
     jsonRequest<CounterfactualTimelineResponse>('/api/twin/counterfactual-timeline', {
       method: 'POST',
-      body: JSON.stringify({ interventions, lookback_ticks }),
+      body: JSON.stringify({ interventions, lookback_ticks, scenario_id }),
     }),
-  rediscover: () =>
-    jsonRequest<TwinStatePayload>('/api/twin/rediscover', { method: 'POST' }),
-  toggleStream: (action: 'pause' | 'resume') =>
-    jsonRequest<TwinStatePayload>(`/api/twin/stream/${action}`, { method: 'POST' }),
+  rediscover: (scenario_id?: string) =>
+    jsonRequest<TwinStatePayload>('/api/twin/rediscover', {
+      method: 'POST',
+      body: JSON.stringify({ scenario_id }),
+    }),
+  toggleStream: (action: 'pause' | 'resume', scenario_id?: string) =>
+    jsonRequest<TwinStatePayload>(`/api/twin/stream/${action}`, {
+      method: 'POST',
+      body: JSON.stringify({ scenario_id }),
+    }),
   uploadCsv: async (file: File, targetColumn?: string, controllableColumns?: string) => {
     const form = new FormData()
     form.append('file', file)

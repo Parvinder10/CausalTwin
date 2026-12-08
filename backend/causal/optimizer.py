@@ -224,16 +224,32 @@ def recommend_minimum_intervention(
 
     # Build spurious contrast candidate (highest |pearson_corr| non-causal or symptom variable)
     spurious_contrast: Optional[SpuriousContrast] = None
-    spurious_candidates = [
+    no_path_candidates = [
+        c
+        for c in corr_items
+        if not c.controllable
+        and c.classification != "exogenous_driver"
+        and (
+            c.variable not in scm.nx_graph
+            or target not in scm.nx_graph
+            or not nx.has_path(scm.nx_graph, c.variable, target)
+        )
+        and abs(c.pearson_corr) > 0.15
+    ]
+    spurious_candidates = no_path_candidates or [
         c
         for c in corr_items
         if c.classification in ("downstream_symptom", "spurious_confounded")
         and abs(c.pearson_corr) > 0.15
     ]
     if not spurious_candidates:
-        # Fallback: lowest |ate_1sd| among correlated non-controllable sensors
+        # Fallback: lowest |ate_1sd| among correlated non-controllable passive sensors (not exogenous drivers)
         spurious_candidates = sorted(
-            [c for c in corr_items if not c.controllable],
+            [
+                c
+                for c in corr_items
+                if not c.controllable and c.classification != "exogenous_driver"
+            ],
             key=lambda c: abs(c.causal_ate_1sd) / max(0.05, abs(c.pearson_corr)),
         )
 

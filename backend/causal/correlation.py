@@ -66,9 +66,14 @@ def analyze_correlation_vs_causation(
             and target_node in scm.nx_graph
             and nx.has_path(scm.nx_graph, feat, target_node)
         )
+        direct_parent = (
+            feat in scm.nx_graph
+            and target_node in scm.nx_graph
+            and scm.nx_graph.has_edge(feat, target_node)
+        )
 
         # Classify variable causal role
-        if not has_path or abs(ate_1sd) < 0.015:
+        if not has_path or (abs(ate_1sd) < 0.008 and not direct_parent):
             # Check if it's a descendant of a common cause / ancestor
             is_symptom = abs(pearson_r) > 0.25 or ml_imp > 0.06
             classification = "downstream_symptom" if is_symptom else "spurious_confounded"

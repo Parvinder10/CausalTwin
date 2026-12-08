@@ -411,31 +411,31 @@ class CloudKubernetesScenario(TwinScenario):
         p = prev_state or {s.name: s.nominal_val for s in self.specs}
         event_info: Optional[Tuple[str, str, str]] = None
 
-        rps_target = 1450.0 + (2050.0 * fault_magnitude if fault_mode == "traffic_spike" else 950.0 if fault_mode == "retry_storm" else 0.0)
+        rps_target = 1400.0 + (1450.0 * fault_magnitude if fault_mode == "traffic_spike" else 750.0 if fault_mode == "retry_storm" else 0.0)
         rps = float(np.clip(0.55 * p["traffic_rps"] + 0.45 * rps_target + rng.normal(0, 180.0 * exploration_noise), 200.0, 4500.0))
 
         pods = float(overrides["worker_replicas"]) if "worker_replicas" in overrides else float(
-            np.clip(0.55 * p["worker_replicas"] + 0.45 * (9.0 if fault_mode == "traffic_spike" else 16.0) + rng.normal(0, 3.0 * exploration_noise), 4.0, 40.0)
+            np.clip(0.55 * p["worker_replicas"] + 0.45 * (10.5 if fault_mode == "traffic_spike" else 16.0) + rng.normal(0, 3.2 * exploration_noise), 4.0, 40.0)
         )
         throttle = float(overrides["rate_limit_pct"]) if "rate_limit_pct" in overrides else float(
             np.clip(0.55 * p["rate_limit_pct"] + 0.45 * 5.0 + rng.normal(0, 6.0 * exploration_noise), 0.0, 60.0)
         )
         cache_ttl = float(overrides["cache_ttl_sec"]) if "cache_ttl_sec" in overrides else float(
-            np.clip(0.55 * p["cache_ttl_sec"] + 0.45 * (15.0 if fault_mode == "retry_storm" else 48.0) + rng.normal(0, 14.0 * exploration_noise), 5.0, 180.0)
+            np.clip(0.55 * p["cache_ttl_sec"] + 0.45 * (18.0 if fault_mode == "retry_storm" else 48.0) + rng.normal(0, 14.0 * exploration_noise), 5.0, 180.0)
         )
 
-        retry_ev = 1.0 if rng.random() < (0.30 if fault_mode == "retry_storm" else 0.05) else 0.0
+        retry_ev = 1.0 if rng.random() < (0.28 if fault_mode == "retry_storm" else 0.05) else 0.0
         if retry_ev > 0.5 and fault_mode is not None:
             event_info = ("RETRY_STORM_BURST", "warning", "Upstream gateway triggered exponential retry burst.")
 
         effective_rps = rps * (1.0 - throttle / 100.0)
         cache_hit_factor = 1.0 - 0.42 * (cache_ttl / 180.0)
         db_load = (effective_rps * cache_hit_factor) / max(pods, 4.0)
-        db_wait = float(np.clip(0.25 * p["db_pool_wait_ms"] + 0.75 * (8.0 + 0.95 * db_load + 65.0 * retry_ev + rng.normal(0, 6.0)), 2.0, 450.0))
-        cpu = float(np.clip(12.0 + 0.023 * effective_rps - 0.85 * pods + 12.0 * retry_ev + rng.normal(0, 2.5), 8.0, 99.0))
-        log_rate = float(np.clip(5.0 + 0.75 * db_wait + 0.65 * cpu + 45.0 * retry_ev + rng.normal(0, 8.0), 1.0, 600.0))
+        db_wait = float(np.clip(0.25 * p["db_pool_wait_ms"] + 0.75 * (8.0 + 0.72 * db_load + 48.0 * retry_ev + rng.normal(0, 7.0)), 2.0, 450.0))
+        cpu = float(np.clip(12.0 + 0.022 * effective_rps - 0.85 * pods + 10.0 * retry_ev + rng.normal(0, 3.8), 8.0, 99.0))
+        log_rate = float(np.clip(14.0 + 0.42 * db_wait + 0.95 * cpu + 40.0 * retry_ev + rng.normal(0, 18.0), 1.0, 600.0))
 
-        logit_fail = -3.4 + 0.036 * (db_wait - 85.0) + 0.042 * (cpu - 68.0) + 0.95 * retry_ev + rng.normal(0, 0.14)
+        logit_fail = -3.3 + 0.036 * (db_wait - 78.0) + 0.042 * (cpu - 66.0) + 0.90 * retry_ev + rng.normal(0, 0.14)
         fail_prob = float(np.clip(_sigmoid(logit_fail), 0.001, 0.999))
 
         return (
@@ -610,12 +610,12 @@ class EnergyGridScenario(TwinScenario):
         if sag_ev > 0.5 and fault_mode is not None:
             event_info = ("HV_SUBCYCLE_SAG", "warning", "Grid voltage sag transient increased inverter reactive stress.")
 
-        thd = float(np.clip(0.9 + 0.30 * freq + 0.035 * demand - 0.16 * var_comp + 1.6 * sag_ev + rng.normal(0, 0.35), 0.8, 14.0))
+        thd = float(np.clip(0.9 + 0.30 * freq + 0.035 * demand - 0.16 * var_comp + 1.6 * sag_ev + rng.normal(0, 0.55), 0.8, 14.0))
         oil_target = 44.0 + 0.48 * demand + 1.05 * freq + 1.25 * thd - 0.38 * fan + 5.5 * sag_ev
-        oil_temp = float(np.clip(0.25 * p["transformer_oil_c"] + 0.75 * oil_target + rng.normal(0, 1.2), 38.0, 115.0))
-        hum = float(np.clip(40.0 + 0.24 * oil_temp + 1.3 * thd + 0.12 * demand + rng.normal(0, 0.8), 45.0, 96.0))
+        oil_temp = float(np.clip(0.25 * p["transformer_oil_c"] + 0.75 * oil_target + rng.normal(0, 1.3), 38.0, 115.0))
+        hum = float(np.clip(38.0 + 0.34 * oil_temp + 1.55 * thd + rng.normal(0, 3.4), 45.0, 96.0))
 
-        logit_fail = -3.3 + 0.18 * (oil_temp - 72.0) + 0.30 * (thd - 5.0) + 0.8 * sag_ev + rng.normal(0, 0.14)
+        logit_fail = -3.1 + 0.19 * (oil_temp - 68.0) + 0.32 * (thd - 4.6) + 0.8 * sag_ev + rng.normal(0, 0.14)
         fail_prob = float(np.clip(_sigmoid(logit_fail), 0.001, 0.999))
 
         return (
@@ -668,15 +668,19 @@ def generate_initial_history(
         overrides: Dict[str, float] = {}
         # Independent staggered single-lever sweeps so controls remain statistically separable
         if ctrl_specs:
+            def _sweep_target(sp: VariableSpec) -> float:
+                up = sp.max_val - sp.nominal_val
+                dn = sp.nominal_val - sp.min_val
+                if up >= dn:
+                    return float(np.clip(sp.nominal_val + 0.65 * up, sp.min_val, sp.max_val))
+                return float(np.clip(sp.nominal_val - 0.65 * dn, sp.min_val, sp.max_val))
+
             if 25 <= i <= 45:
-                s0 = ctrl_specs[0]
-                overrides[s0.name] = float(np.clip(s0.nominal_val + 0.65 * (s0.max_val - s0.nominal_val), s0.min_val, s0.max_val))
+                overrides[ctrl_specs[0].name] = _sweep_target(ctrl_specs[0])
             elif 60 <= i <= 80 and len(ctrl_specs) > 1:
-                s1 = ctrl_specs[1]
-                overrides[s1.name] = float(np.clip(s1.nominal_val - 0.65 * (s1.nominal_val - s1.min_val), s1.min_val, s1.max_val))
+                overrides[ctrl_specs[1].name] = _sweep_target(ctrl_specs[1])
             elif 95 <= i <= 115 and len(ctrl_specs) > 2:
-                s2 = ctrl_specs[2]
-                overrides[s2.name] = float(np.clip(s2.nominal_val + 0.65 * (s2.max_val - s2.nominal_val), s2.min_val, s2.max_val))
+                overrides[ctrl_specs[2].name] = _sweep_target(ctrl_specs[2])
 
         fault = None
         if 130 <= i <= 145:

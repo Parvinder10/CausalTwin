@@ -9,3 +9,5 @@ frontend/tsconfig.tsbuildinfo
 .vercel/
 .env
 *.log
+
+.vercel

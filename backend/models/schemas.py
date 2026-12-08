@@ -89,6 +89,7 @@ class WhatIfRequest(BaseModel):
     )
     use_current_state: bool = True
     reference_state: Optional[Dict[str, float]] = None
+    scenario_id: Optional[str] = None
 
 
 class WhatIfResponse(BaseModel):
@@ -163,6 +164,7 @@ class ParetoFrontierResponse(BaseModel):
 class CounterfactualTimelineRequest(BaseModel):
     interventions: Dict[str, float]
     lookback_ticks: int = Field(default=35, ge=5, le=80)
+    scenario_id: Optional[str] = None
 
 
 class CounterfactualTimelinePoint(BaseModel):
@@ -229,10 +231,16 @@ class TwinStatePayload(BaseModel):
 class FaultInjectionRequest(BaseModel):
     fault_type: str = "thermal_cascade"
     magnitude: float = 1.0
+    scenario_id: Optional[str] = None
 
 
 class ApplyInterventionRequest(BaseModel):
     interventions: Dict[str, float]
+    scenario_id: Optional[str] = None
+
+
+class ScenarioOptionalRequest(BaseModel):
+    scenario_id: Optional[str] = None
 
 
 class ScenarioSwitchRequest(BaseModel):
